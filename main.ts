@@ -689,18 +689,20 @@ function startPhase2(d1, urftodlf, urtodf, within, parity) {
   }
 }
 
-function phase1(depth, togo, flip, twist, frtobr, urftodlf, urtoul, ubtodf, parity, last) {
+function phase1(depth, togo, flip, twist, frtobr, urftodlf, urtoul, ubtodf, parity, last, d1pre, slice) {
   if (++spent > budget) { exhausted = true; return; }
-  const slice = (frtobr / N_WITHIN) | 0;
-  // Phase-1 distance, cheapest tables first: the combined twist/flip
-  // table is only consulted when the slice tables do not already
-  // prune the branch.
-  const a = T.sliceFlip[flip * N_SLICE + slice];
-  const b = T.sliceTwist[twist * N_SLICE + slice];
-  let d1 = a > b ? a : b;
-  if (d1 <= togo) {
-    const c = T.twistFlip[twist * N_FLIP + flip];
-    if (c > d1) d1 = c;
+  let d1 = d1pre;
+  if (d1 < 0) {
+    // Phase-1 distance, cheapest tables first: the combined twist/flip
+    // table is only consulted when the slice tables do not already
+    // prune the branch.
+    const a = T.sliceFlip[flip * N_SLICE + slice];
+    const b = T.sliceTwist[twist * N_SLICE + slice];
+    d1 = a > b ? a : b;
+    if (d1 <= togo) {
+      const c = T.twistFlip[twist * N_FLIP + flip];
+      if (c > d1) d1 = c;
+    }
   }
   if (d1 > togo) return;
   if (togo === 0) {
@@ -713,15 +715,31 @@ function phase1(depth, togo, flip, twist, frtobr, urftodlf, urtoul, ubtodf, pari
   const next = NEXT1[last];
   for (let k = 0; k < next.length; k++) {
     const m = next[k];
+    // The child's own phase-1 bound, from the three coordinates the
+    // bound needs. A child the bound prunes never costs the three
+    // lookups that only the phase-2 handoff needs, nor a node of
+    // budget; a child that passes carries its bound into the call.
+    // The slice travels as its own coordinate (sliceMove table), so
+    // no division is spent per child.
+    const flip2 = T.flip[flip * 18 + m];
+    const twist2 = T.twist[twist * 18 + m];
+    const frtobr2 = T.frtobr[frtobr * 18 + m];
+    const slice2 = T.sliceMove[slice * 18 + m];
+    const a2 = T.sliceFlip[flip2 * N_SLICE + slice2];
+    const b2 = T.sliceTwist[twist2 * N_SLICE + slice2];
+    let d12 = a2 > b2 ? a2 : b2;
+    if (d12 <= togo - 1) {
+      const c2 = T.twistFlip[twist2 * N_FLIP + flip2];
+      if (c2 > d12) d12 = c2;
+    }
+    if (d12 > togo - 1) continue;
     path[depth] = m;
     phase1(depth + 1, togo - 1,
-      T.flip[flip * 18 + m],
-      T.twist[twist * 18 + m],
-      T.frtobr[frtobr * 18 + m],
+      flip2, twist2, frtobr2,
       T.urftodlf[urftodlf * 18 + m],
       T.urtoul[urtoul * 18 + m],
       T.ubtodf[ubtodf * 18 + m],
-      parity ^ PARITY_FLIP[m], (m / 3) | 0);
+      parity ^ PARITY_FLIP[m], (m / 3) | 0, d12, slice2);
     if (exhausted) return;
   }
 }
@@ -746,7 +764,7 @@ function solveCube(cube, nodeBudget, cap) {
     for (let j = i - 1; j >= 0; j--) if (cube.cp[j] > cube.cp[i]) parity0 ^= 1;
   }
   for (let d1 = 0; d1 < bestLen && !exhausted; d1++) {
-    phase1(0, d1, flip0, twist0, frtobr0, urftodlf0, urtoul0, ubtodf0, parity0, 6);
+    phase1(0, d1, flip0, twist0, frtobr0, urftodlf0, urtoul0, ubtodf0, parity0, 6, -1, (frtobr0 / N_WITHIN) | 0);
   }
   return { moves: bestMoves, used: spent };
 }
@@ -757,7 +775,7 @@ const MOVE_NAME = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 // Fixed node budget for the whole set; unused nodes roll over to the
 // later cubes. Deterministic: it depends only on node counts, never on
 // the clock.
-const TOTAL_NODES = 200_000_000;
+const TOTAL_NODES = 10_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';

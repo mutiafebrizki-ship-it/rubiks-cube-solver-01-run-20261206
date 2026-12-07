@@ -26,7 +26,7 @@ How it works:
   rotated about the URF-DBL body diagonal and its letters renamed by the
   same rotation, so the centres match again and the search runs against a
   different axis. The best solution over the three axes wins.
-- The search is budgeted by a fixed NODE count (200M nodes for the whole
+- The search is budgeted by a fixed NODE count (10M nodes for the whole
   set of 10 cubes, unused nodes rolling over to later cubes), never by the
   wall clock, so two runs produce byte-identical output.
 
