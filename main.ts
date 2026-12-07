@@ -780,46 +780,97 @@ const TOTAL_NODES = 10_000_000;
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+// Solve one cube within `nodeBudget` nodes, trying the three
+// orientations in turn; what one orientation does not spend rolls to
+// the next. Only solutions shorter than `cap` are kept, and a cube
+// already at 17 moves or fewer stops early: a further move there is
+// worth few points, and the nodes help a worse cube more. Returns the
+// best move list found (mapped back to the cube's own faces) and the
+// nodes actually spent.
+function solveOne(text, cube, nodeBudget, cap) {
+  let share = nodeBudget;
+  let best = null;
+  let bestCap = cap;
+  for (let o = 0; o < 3 && share > 0; o++) {
+    const rot = ROTATIONS[o];
+    const ocube = rot === null ? cube : fromFacelets(rotateFacelets(text, rot));
+    const give = o === 2 ? share : Math.floor(share / (3 - o));
+    const r = solveCube(ocube, give, bestCap);
+    share -= r.used;
+    if (r.moves !== null && r.moves.length < bestCap) {
+      bestCap = r.moves.length;
+      best = r.moves.map((m) => mapMoveBack(m, rot));
+    }
+    if (bestCap <= 17) break;
+  }
+  return { moves: best, used: nodeBudget - share };
+}
+
 T = buildTables();
 path = new Int8Array(64);
 const ids = readdirSync(I).sort();
-let pool = TOTAL_NODES;
-for (let ci = 0; ci < ids.length; ci++) {
-  const id = ids[ci];
+const cubes = ids.map((id) => {
   const text = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const cube = fromFacelets(text);
-  let moves = [];
-  if (cube !== null) {
-    // This cube's share of the remaining pool, split over the three
-    // orientations; what one orientation does not spend rolls to the
-    // next, and what the cube does not spend rolls to the next cube.
-    // A cube already at 17 moves or fewer stops early: a further move
-    // there is worth few points, and the nodes help a worse cube more.
-    let share = Math.floor(pool / (ids.length - ci));
-    let cap = MAX_LEN + 1;
-    let best = null;
-    for (let o = 0; o < 3 && share > 0; o++) {
-      const rot = ROTATIONS[o];
-      const ocube = rot === null ? cube : fromFacelets(rotateFacelets(text, rot));
-      const give = o === 2 ? share : Math.floor(share / (3 - o));
-      const r = solveCube(ocube, give, cap);
-      share -= r.used;
-      if (r.moves !== null && r.moves.length < cap) {
-        cap = r.moves.length;
-        best = r.moves.map((m) => mapMoveBack(m, rot));
-      }
-      if (cap <= 17) break;
-    }
-    // Safety net: if no orientation found anything, spend what is left
-    // on the plain orientation rather than leaving the cube unanswered.
-    if (best === null) {
-      const r = solveCube(cube, Math.max(share, 1_000_000), MAX_LEN + 1);
-      share -= r.used;
-      if (r.moves !== null) best = r.moves;
-    }
-    pool -= (Math.floor(pool / (ids.length - ci)) - share);
-    if (best !== null) moves = best;
+  return { id, text, cube: fromFacelets(text), moves: null };
+});
+
+// Two-pass adaptive allocation of the fixed TOTAL_NODES budget.
+//
+// Pass 1 gives every cube the same small share, just enough for an
+// initial solution. Pass 2 spends the rest only where it helps most:
+// on the cubes whose pass-1 solution is still furthest above 17
+// moves (an unsolved cube counts as six over). Each cube's pass-2
+// share is proportional to that gap, worst first, and what a cube
+// does not spend rolls to the next one. The gaps come from the
+// pass-1 results alone — never from any manifest — so the same code
+// runs unchanged on the final set, whose pars it never sees. Every
+// split is integer arithmetic on node counts, so the run stays
+// deterministic: no clock, no unseeded randomness.
+let pool = TOTAL_NODES;
+const pass1Each = Math.floor(TOTAL_NODES / 10 / ids.length);
+for (const c of cubes) {
+  if (c.cube === null) continue;
+  const r = solveOne(c.text, c.cube, pass1Each, MAX_LEN + 1);
+  pool -= r.used;
+  if (r.moves !== null) c.moves = r.moves;
+}
+const gap = (c) => (c.moves === null ? 6 : Math.max(0, c.moves.length - 17));
+const gaps = cubes.map((c) => ({ c, g: gap(c) }));
+let totalGap = 0;
+for (const e of gaps) totalGap += e.g;
+if (totalGap === 0) {
+  // Every cube already at 17 or better: share the rest equally and
+  // still try to shorten the longest ones first.
+  for (const e of gaps) if (e.c.cube !== null) { e.g = 1; totalGap += 1; }
+}
+if (totalGap > 0 && pool > 0) {
+  const pool2 = pool;
+  const order = gaps
+    .filter((e) => e.c.cube !== null && e.g > 0)
+    .sort((a, b) => b.g - a.g || (a.c.id < b.c.id ? -1 : 1));
+  let carry = 0;
+  for (const e of order) {
+    const c = e.c;
+    const alloc = Math.floor(pool2 * e.g / totalGap) + carry;
+    if (alloc <= 0) continue;
+    const cap = c.moves === null ? MAX_LEN + 1 : c.moves.length;
+    const r = solveOne(c.text, c.cube, alloc, cap);
+    pool -= r.used;
+    carry = alloc - r.used;
+    if (r.moves !== null) c.moves = r.moves;
   }
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(MOVE_NAME).join(' ') + '\n');
+}
+// Safety net: if a cube still has no solution, spend what is left on
+// it rather than leaving it unanswered.
+for (const c of cubes) {
+  if (c.cube !== null && c.moves === null && pool > 0) {
+    const r = solveOne(c.text, c.cube, pool, MAX_LEN + 1);
+    pool -= r.used;
+    if (r.moves !== null) c.moves = r.moves;
+  }
+}
+for (const c of cubes) {
+  const moves = c.moves === null ? [] : c.moves;
+  mkdirSync(join(O, c.id), { recursive: true });
+  writeFileSync(join(O, c.id, 'solution.txt'), moves.map(MOVE_NAME).join(' ') + '\n');
 }
